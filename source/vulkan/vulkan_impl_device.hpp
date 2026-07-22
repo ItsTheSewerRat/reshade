@@ -76,6 +76,7 @@ namespace reshade::vulkan
 		void destroy_pipeline(api::pipeline pipeline) final;
 
 		bool create_pipeline_layout(uint32_t param_count, const api::pipeline_layout_param *params, api::pipeline_layout *out_layout) final;
+		bool create_pipeline_layout_with_existing_set_layouts(uint32_t param_count, const api::pipeline_layout_param *params, const VkPipelineLayoutCreateInfo &base_create_info, api::pipeline_layout *out_layout);
 		void destroy_pipeline_layout(api::pipeline_layout layout) final;
 
 		bool allocate_descriptor_tables(uint32_t count, api::pipeline_layout layout, uint32_t layout_param, api::descriptor_table *out_tables) final;

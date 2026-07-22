@@ -1904,6 +1904,7 @@ VkResult VKAPI_CALL vkCreatePipelineLayout(VkDevice device, const VkPipelineLayo
 	assert(pCreateInfo != nullptr && pPipelineLayout != nullptr);
 
 	VkResult result = VK_SUCCESS;
+	bool used_existing_set_layouts = false;
 #if RESHADE_ADDON >= 2
 	const uint32_t set_desc_count = pCreateInfo->setLayoutCount;
 	uint32_t param_count = set_desc_count + pCreateInfo->pushConstantRangeCount;
@@ -1971,9 +1972,52 @@ VkResult VKAPI_CALL vkCreatePipelineLayout(VkDevice device, const VkPipelineLayo
 	{
 		static_assert(sizeof(*pPipelineLayout) == sizeof(reshade::api::pipeline_layout));
 
-		assert(pCreateInfo->pNext == nullptr); // 'device_impl::create_pipeline_layout' does not support extension structures
+		uint32_t modified_set_count = 0;
+		uint32_t modified_push_constant_count = 0;
+		for (uint32_t i = 0; i < param_count; ++i)
+		{
+			if (param_data[i].type == reshade::api::pipeline_layout_param_type::push_constants)
+				++modified_push_constant_count;
+			else
+				++modified_set_count;
+		}
 
-		result = device_impl->create_pipeline_layout(param_count, param_data, reinterpret_cast<reshade::api::pipeline_layout *>(pPipelineLayout)) ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
+		bool push_constants_unchanged = modified_push_constant_count == pCreateInfo->pushConstantRangeCount;
+		uint32_t push_constant_index = 0;
+		for (uint32_t i = 0; push_constants_unchanged && i < param_count; ++i)
+		{
+			if (param_data[i].type != reshade::api::pipeline_layout_param_type::push_constants)
+				continue;
+
+			const VkPushConstantRange &original = pCreateInfo->pPushConstantRanges[push_constant_index++];
+			const auto &modified = param_data[i].push_constants;
+			push_constants_unchanged =
+				modified.binding * 4 == original.offset &&
+				modified.count * 4 == original.size &&
+				static_cast<VkShaderStageFlags>(modified.visibility) == original.stageFlags;
+		}
+
+		if (modified_set_count > pCreateInfo->setLayoutCount && push_constants_unchanged)
+		{
+			used_existing_set_layouts = device_impl->create_pipeline_layout_with_existing_set_layouts(
+				param_count,
+				param_data,
+				*pCreateInfo,
+				reinterpret_cast<reshade::api::pipeline_layout *>(pPipelineLayout));
+		}
+
+		if (used_existing_set_layouts)
+		{
+			reshade::log::message(
+				reshade::log::level::debug,
+				"Preserved native Vulkan descriptor set layouts while appending add-on pipeline layout parameters.");
+			result = VK_SUCCESS;
+		}
+		else
+		{
+			assert(pCreateInfo->pNext == nullptr); // 'device_impl::create_pipeline_layout' does not support extension structures
+			result = device_impl->create_pipeline_layout(param_count, param_data, reinterpret_cast<reshade::api::pipeline_layout *>(pPipelineLayout)) ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
+		}
 	}
 	else
 #endif
@@ -1990,8 +2034,12 @@ VkResult VKAPI_CALL vkCreatePipelineLayout(VkDevice device, const VkPipelineLayo
 	}
 
 #if RESHADE_ADDON >= 2
-	reshade::vulkan::object_data<VK_OBJECT_TYPE_PIPELINE_LAYOUT> &data = *device_impl->register_object<VK_OBJECT_TYPE_PIPELINE_LAYOUT>(*pPipelineLayout);
-	data.set_layouts.assign(pCreateInfo->pSetLayouts, pCreateInfo->pSetLayouts + pCreateInfo->setLayoutCount);
+	reshade::vulkan::object_data<VK_OBJECT_TYPE_PIPELINE_LAYOUT> &data = *(
+		used_existing_set_layouts
+			? device_impl->get_private_data_for_object<VK_OBJECT_TYPE_PIPELINE_LAYOUT>(*pPipelineLayout)
+			: device_impl->register_object<VK_OBJECT_TYPE_PIPELINE_LAYOUT>(*pPipelineLayout));
+	if (!used_existing_set_layouts)
+		data.set_layouts.assign(pCreateInfo->pSetLayouts, pCreateInfo->pSetLayouts + pCreateInfo->setLayoutCount);
 
 	reshade::invoke_addon_event<reshade::addon_event::init_pipeline_layout>(device_impl, param_count, param_data, reshade::api::pipeline_layout { (uint64_t)*pPipelineLayout });
 #endif
@@ -2014,6 +2062,9 @@ void     VKAPI_CALL vkDestroyPipelineLayout(VkDevice device, VkPipelineLayout pi
 	// Clean up any samplers that may have been created when an add-on modified the creation of the pipeline layout
 	for (const VkSampler sampler : data.embedded_samplers)
 		device_impl->destroy_sampler({ (uint64_t)sampler });
+
+	for (const VkDescriptorSetLayout set_layout : data.owned_set_layouts)
+		vkDestroyDescriptorSetLayout(device, set_layout, nullptr);
 
 	device_impl->unregister_object<VK_OBJECT_TYPE_PIPELINE_LAYOUT>(pipelineLayout);
 #endif

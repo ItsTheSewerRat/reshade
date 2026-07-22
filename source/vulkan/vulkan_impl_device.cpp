@@ -2043,6 +2043,7 @@ bool reshade::vulkan::device_impl::create_pipeline_layout(uint32_t param_count, 
 		{
 			object_data<VK_OBJECT_TYPE_PIPELINE_LAYOUT> data;
 			data.set_layouts = std::move(set_layouts);
+			data.owned_set_layouts = data.set_layouts;
 			data.embedded_samplers = std::move(embedded_samplers);
 
 			register_object<VK_OBJECT_TYPE_PIPELINE_LAYOUT>(object, std::move(data));
@@ -2068,6 +2069,88 @@ exit_failure:
 	*out_layout = { 0 };
 	return false;
 }
+bool reshade::vulkan::device_impl::create_pipeline_layout_with_existing_set_layouts(
+	uint32_t param_count,
+	const api::pipeline_layout_param *params,
+	const VkPipelineLayoutCreateInfo &base_create_info,
+	api::pipeline_layout *out_layout)
+{
+	std::vector<api::pipeline_layout_param> appended_set_params;
+	uint32_t set_index = 0;
+	for (uint32_t i = 0; i < param_count; ++i)
+	{
+		if (params[i].type == api::pipeline_layout_param_type::push_constants)
+			continue;
+
+		if (set_index++ >= base_create_info.setLayoutCount)
+			appended_set_params.push_back(params[i]);
+	}
+
+	if (set_index < base_create_info.setLayoutCount || appended_set_params.empty())
+	{
+		*out_layout = { 0 };
+		return false;
+	}
+
+	api::pipeline_layout appended_layout = { 0 };
+	if (!create_pipeline_layout(
+			static_cast<uint32_t>(appended_set_params.size()),
+			appended_set_params.data(),
+			&appended_layout))
+	{
+		*out_layout = { 0 };
+		return false;
+	}
+
+	auto *const appended_data = get_private_data_for_object<VK_OBJECT_TYPE_PIPELINE_LAYOUT>(
+		reinterpret_cast<VkPipelineLayout>(appended_layout.handle));
+	std::vector<VkDescriptorSetLayout> appended_set_layouts = std::move(appended_data->set_layouts);
+	std::vector<VkSampler> embedded_samplers = std::move(appended_data->embedded_samplers);
+	appended_data->owned_set_layouts.clear();
+
+	unregister_object<VK_OBJECT_TYPE_PIPELINE_LAYOUT>(reinterpret_cast<VkPipelineLayout>(appended_layout.handle));
+	vk.DestroyPipelineLayout(_orig, reinterpret_cast<VkPipelineLayout>(appended_layout.handle), nullptr);
+
+	std::vector<VkDescriptorSetLayout> combined_set_layouts;
+	combined_set_layouts.reserve(base_create_info.setLayoutCount + appended_set_layouts.size());
+	combined_set_layouts.insert(
+		combined_set_layouts.end(),
+		base_create_info.pSetLayouts,
+		base_create_info.pSetLayouts + base_create_info.setLayoutCount);
+	combined_set_layouts.insert(
+		combined_set_layouts.end(),
+		appended_set_layouts.begin(),
+		appended_set_layouts.end());
+
+	VkPipelineLayoutCreateInfo create_info = base_create_info;
+	create_info.setLayoutCount = static_cast<uint32_t>(combined_set_layouts.size());
+	create_info.pSetLayouts = combined_set_layouts.data();
+
+	VkPipelineLayout object = VK_NULL_HANDLE;
+	if (vk.CreatePipelineLayout(_orig, &create_info, nullptr, &object) == VK_SUCCESS)
+	{
+		object_data<VK_OBJECT_TYPE_PIPELINE_LAYOUT> data;
+		data.set_layouts = std::move(combined_set_layouts);
+		data.owned_set_layouts = std::move(appended_set_layouts);
+		data.embedded_samplers = std::move(embedded_samplers);
+		register_object<VK_OBJECT_TYPE_PIPELINE_LAYOUT>(object, std::move(data));
+
+		*out_layout = { reinterpret_cast<uint64_t>(object) };
+		return true;
+	}
+
+	for (const VkSampler sampler : embedded_samplers)
+		vk.DestroySampler(_orig, sampler, nullptr);
+
+	for (const VkDescriptorSetLayout set_layout : appended_set_layouts)
+	{
+		unregister_object<VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT>(set_layout);
+		vk.DestroyDescriptorSetLayout(_orig, set_layout, nullptr);
+	}
+
+	*out_layout = { 0 };
+	return false;
+}
 void reshade::vulkan::device_impl::destroy_pipeline_layout(api::pipeline_layout layout)
 {
 	if (layout == 0)
@@ -2080,7 +2163,7 @@ void reshade::vulkan::device_impl::destroy_pipeline_layout(api::pipeline_layout 
 		vk.DestroySampler(_orig, sampler, nullptr);
 	}
 
-	for (const VkDescriptorSetLayout set_layout : layout_data->set_layouts)
+	for (const VkDescriptorSetLayout set_layout : layout_data->owned_set_layouts)
 	{
 		unregister_object<VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT>(set_layout);
 
@@ -2095,6 +2178,13 @@ void reshade::vulkan::device_impl::destroy_pipeline_layout(api::pipeline_layout 
 bool reshade::vulkan::device_impl::allocate_descriptor_tables(uint32_t count, api::pipeline_layout layout, uint32_t layout_param, api::descriptor_table *out_tables)
 {
 	const auto layout_data = get_private_data_for_object<VK_OBJECT_TYPE_PIPELINE_LAYOUT>((VkPipelineLayout)layout.handle);
+	if (layout_param >= layout_data->set_layouts.size())
+	{
+		reshade::log::message(
+			reshade::log::level::error,
+			"Vulkan descriptor table allocation referenced a pipeline layout parameter that is not tracked.");
+		return false;
+	}
 
 	const std::vector<VkDescriptorSetLayout> set_layouts(count, layout_data->set_layouts[layout_param]);
 
