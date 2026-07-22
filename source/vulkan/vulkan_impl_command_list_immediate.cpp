@@ -264,9 +264,10 @@ bool reshade::vulkan::command_list_immediate_impl::flush(VkSubmitInfo *wait_sema
 	// Only reset fence before an actual submit which can signal it again
 	vk.ResetFences(_device_impl->_orig, 1, &_cmd_fences[_cmd_index]);
 
-	if (vk.QueueSubmit(_parent_queue, 1, &submit_info, _cmd_fences[_cmd_index]) != VK_SUCCESS)
+	const VkResult submit_result = vk.QueueSubmit(_parent_queue, 1, &submit_info, _cmd_fences[_cmd_index]);
+	if (submit_result != VK_SUCCESS)
 	{
-		log::message(log::level::error, "Failed to submit immediate command list!");
+		log::message(log::level::error, "Failed to submit immediate command list (VkResult: %d)!", static_cast<int>(submit_result));
 
 		// Have to reset the command buffer when submitting it was unsuccessful
 		vk.BeginCommandBuffer(_orig, &begin_info);
