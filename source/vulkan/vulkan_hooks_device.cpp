@@ -2008,9 +2008,6 @@ VkResult VKAPI_CALL vkCreatePipelineLayout(VkDevice device, const VkPipelineLayo
 
 		if (used_existing_set_layouts)
 		{
-			reshade::log::message(
-				reshade::log::level::debug,
-				"Preserved native Vulkan descriptor set layouts while appending add-on pipeline layout parameters.");
 			result = VK_SUCCESS;
 		}
 		else
