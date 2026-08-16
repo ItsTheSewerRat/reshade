@@ -438,9 +438,6 @@ VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPr
 
 	reshade::vulkan::device_impl *const device_impl = g_vulkan_devices.at(dispatch_key_from_handle(queue));
 	reshade::vulkan::object_data<VK_OBJECT_TYPE_QUEUE> *const queue_impl = device_impl->get_private_data_for_object<VK_OBJECT_TYPE_QUEUE>(queue);
-	const auto present_config = find_in_structure_chain<VkBaseInStructure>(
-		pPresentInfo, static_cast<VkStructureType>(1000613000) /* VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV */);
-	const uint32_t present_config_batch = present_config != nullptr ? *reinterpret_cast<const uint32_t *>(present_config + 1) : 0;
 
 	const bool present_from_secondary_queue = device_impl->_primary_graphics_queue != nullptr && device_impl->_primary_graphics_queue != queue_impl;
 	if (present_from_secondary_queue)
@@ -538,22 +535,11 @@ VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPr
 
 		queue_impl->flush_immediate_command_list(&submit_info);
 
-		bool restored_present_waits = false;
-		if (!present_from_secondary_queue && present_config_batch > 1 && pPresentInfo->waitSemaphoreCount != 0 &&
-			(submit_info.waitSemaphoreCount != pPresentInfo->waitSemaphoreCount || submit_info.pWaitSemaphores != pPresentInfo->pWaitSemaphores))
-		{
-			// Preserve the semaphore identity used by the native DLSS-G present batch after the immediate command list consumed it.
-			submit_info.signalSemaphoreCount = pPresentInfo->waitSemaphoreCount;
-			submit_info.pSignalSemaphores = pPresentInfo->pWaitSemaphores;
-			restored_present_waits = vk.QueueSubmit(queue, 1, &submit_info, VK_NULL_HANDLE) == VK_SUCCESS;
-			submit_info.signalSemaphoreCount = 0;
-			submit_info.pSignalSemaphores = nullptr;
-		}
-
 		// If the application is presenting with a different queue than rendering, synchronize these two queues
 		if (present_from_secondary_queue)
 		{
-			if (present_config != nullptr)
+			if (const auto present_config = find_in_structure_chain<VkBaseInStructure>(
+					pPresentInfo, static_cast<VkStructureType>(1000613000) /* VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV */))
 			{
 				assert(queue_impl->present_batch <= 1);
 				queue_impl->present_batch = *reinterpret_cast<const uint32_t *>(present_config + 1);
@@ -584,9 +570,9 @@ VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPr
 			device_impl->_primary_graphics_queue->flush_immediate_command_list(&submit_info);
 		}
 
-		// Override wait semaphores based on the last queue submit, unless the native DLSS-G semaphore was restored above.
-		present_info.waitSemaphoreCount = restored_present_waits ? pPresentInfo->waitSemaphoreCount : submit_info.waitSemaphoreCount;
-		present_info.pWaitSemaphores = restored_present_waits ? pPresentInfo->pWaitSemaphores : submit_info.pWaitSemaphores;
+		// Override wait semaphores based on the last queue submit
+		present_info.waitSemaphoreCount = submit_info.waitSemaphoreCount;
+		present_info.pWaitSemaphores = submit_info.pWaitSemaphores;
 	}
 
 	RESHADE_VULKAN_GET_DEVICE_DISPATCH_PTR(QueuePresentKHR, device_impl);
